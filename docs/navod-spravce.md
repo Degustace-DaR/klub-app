@@ -14,6 +14,9 @@ záznam) – tam přibydou tlačítka.
 - **Fotka** – v detailu „📷 Vyfotit" / „🖼️ Z galerie". Po výběru si ořízneš výřez.
   U nahrané fotky je „✂️ Oříznout" a „Smazat fotku".
 - **Smazat rum / doutník** – v detailu dole (červené).
+- **Čárový kód** – v „Upravit údaje" i u nové položky je pole EAN s tlačítkem 📷.
+  Když v Katalogu naskenuješ kód, který appka nezná, nabídne „Nový … s tímto
+  kódem" nebo přiřazení k položce z katalogu.
 
 ## Humidor
 

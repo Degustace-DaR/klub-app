@@ -5,3 +5,4 @@
 *.ico binary
 *.jpg binary
 *.jpeg binary
+*.wasm binary

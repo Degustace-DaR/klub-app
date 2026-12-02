@@ -64,6 +64,10 @@ let ui = {
   typ: 'rum',
   editingRumId: null,
   cigarScores: { vzhled: 8, vune: 8, tah: 8, chut: 15, kour: 15, horeni: 15, popel: 8 },
+  chute: [],            // vybrané chuťové tóny ve formuláři hodnocení
+  rateSortPred: false,  // seznam „neohodnoceno" řadit podle odhadu
+  pendingEan: null,     // kód z čtečky pro nově zakládanou položku
+  scanCode: null,       // naskenovaný kód čekající na přiřazení
 };
 
 function uid(prefix) {
@@ -385,9 +389,11 @@ function ratingLandingHtml() {
 function ratingRow(r, who) {
   const st = ui.typ === 'doutnik' ? cigarStats(r.id) : rumStats(r.id);
   const mine = who ? myRatingFor(r.id, who) : null;
+  const pred = mine ? null : predictForItem(r.id, who, ui.typ);
+  const predTxt = pred ? ` · <span class="pred-inline ${predMatchLabel(pred.match).cls}">🔮 ${Math.round(pred.score)}</span>` : '';
   const sub = mine
     ? `tvoje ${mine.celkem} b.` + (st ? ` · Ø klubu ${st.celkem}` : '')
-    : (st ? `Ø klubu ${st.celkem} · ${st.count}×` : 'zatím nikdo nehodnotil');
+    : (st ? `Ø klubu ${st.celkem} · ${st.count}×` : 'zatím nikdo nehodnotil') + predTxt;
   const fn = mine ? 'editRating' : 'startRating';
   return `<div class="picker-item" onclick="${fn}('${r.id}')">${esc(r.nazev)}${r.znacka ? ' – ' + esc(r.znacka) : ''}<div class="sub">${sub}</div></div>`;
 }
@@ -426,9 +432,20 @@ function renderRatingLandingList() {
     return;
   }
 
-  const unrated = items.filter(r => !myRatingFor(r.id, who)).sort((a, b) => (b._seq || 0) - (a._seq || 0));
+  let unrated = items.filter(r => !myRatingFor(r.id, who)).sort((a, b) => (b._seq || 0) - (a._seq || 0));
   const total = items.length;
+  const canPred = !!(predModel(ui.typ).members[who] && predModel(ui.typ).members[who].n >= PRED_MIN_OWN);
+  if (canPred && ui.rateSortPred) {
+    const pv = {};
+    unrated.forEach(r => { const p = predictForItem(r.id, who, ui.typ); pv[r.id] = p ? p.score : -1; });
+    unrated = unrated.slice().sort((a, b) => pv[b.id] - pv[a.id]);
+  }
   let h = `<div class="rate-progress">Ohodnoceno <b>${total - unrated.length}</b> · Chybí <b>${unrated.length}</b> z ${total} ${nounGen}</div>`;
+  if (canPred && unrated.length > 1) {
+    h += `<div class="sort-toggle"><span class="muted">Řadit:</span>
+      <button class="member-chip${ui.rateSortPred ? '' : ' active'}" onclick="ui.rateSortPred=false; renderRatingLandingList();">nejnovější</button>
+      <button class="member-chip${ui.rateSortPred ? ' active' : ''}" onclick="ui.rateSortPred=true; renderRatingLandingList();">🔮 podle odhadu</button></div>`;
+  }
   if (unrated.length === 0) {
     h += '<div class="muted" style="font-size:13px;">Všechno máš ohodnocené 🎉</div>';
   } else {
@@ -462,6 +479,7 @@ function startRating(rumId) {
   if (!rum) return;
   if ((rum.typ || 'rum') !== ui.typ) { ui.typ = (rum.typ || 'rum'); syncTypUI(); }
   ui.selectedRatingRumId = rumId;
+  ui.chute = [];
   if (!ui.selectedMember) ui.selectedMember = currentUser || null;
   ui.showNewRum = false;
   ui.rateAllUnrated = false;
@@ -580,7 +598,8 @@ function renderRumy() {
     rows = rows.filter(({rum}) =>
       (rum.nazev||'').toLowerCase().includes(search) ||
       (rum.znacka||'').toLowerCase().includes(search) ||
-      (rum.puvod||'').toLowerCase().includes(search)
+      (rum.puvod||'').toLowerCase().includes(search) ||
+      (rum.ean||'').includes(search)
     );
   }
   if (ui.rumOrigin !== 'vse') {
@@ -742,6 +761,9 @@ function openRumDetail(rumId) {
   if (rum.puvod) infoRows.push(puvodBadges(rum));
   if (has(rum.cena)) infoRows.push(`Cena: <b>${esc(String(rum.cena))} Kč</b>`);
   if (rum.datum) infoRows.push(`Ochutnáno: <b>${esc(formatDatumCz(rum.datum))}</b>`);
+  if (has(rum.ean)) infoRows.push(`Čárový kód: <b style="font-family:var(--font-mono);font-weight:500;">${esc(rum.ean)}</b>`);
+  const typDet = isDoutnik ? 'doutnik' : 'rum';
+  const pred = predictForItem(rumId, predWho(), typDet);
 
   const editFormHtml = `
     <div class="card" style="margin-top:12px;">
@@ -766,6 +788,7 @@ function openRumDetail(rumId) {
           : `<div class="field"><label>Obsah cukru (g/l)</label><input class="input" type="number" step="0.1" id="editRumCukr" value="${has(rum.cukr)?esc(String(rum.cukr)):''}"></div>`}
       </div>
       <div class="muted" style="font-size:11.5px;margin:-4px 0 8px;">Víc zemí (blend) odděl čárkou: „Barbados, Jamajka, Guyana". Ve statistice se pak započítá u každé.</div>
+      ${eanFieldHtml('editRumEan', rum.ean)}
       <div class="btn-row">
         <button class="btn btn-primary btn-sm" onclick="saveRumEdit('${rum.id}')">Uložit</button>
         <button class="btn btn-ghost btn-sm" onclick="ui.editingRumId=null; openRumDetail('${rum.id}');">Zpět</button>
@@ -797,7 +820,9 @@ function openRumDetail(rumId) {
       <div style="margin-top:14px;">
         ${stats.perPerson.map(p => `<span class="person-chip">${esc(p.clen)} <b>${p.celkem}</b></span>`).join('')}
       </div>
+      ${chuteDetailHtml(rumId, typDet)}
     ` : '<div class="empty-note">Zatím bez hodnocení.</div>'}
+    ${predBoxHtml(pred)}
 
     <div class="btn-row" style="margin-top:18px;">
       <button class="btn btn-ghost" onclick="closeRumDetail()">← Zpět</button>
@@ -826,6 +851,7 @@ function openRumDetail(rumId) {
     ` : ''}
   `;
   document.getElementById('rumDetailOverlay').hidden = false;
+  renderDetailRadar(rumId, typDet);
 }
 function closeRumDetail() { ui.editingRumId = null; document.getElementById('rumDetailOverlay').hidden = true; }
 
@@ -1060,6 +1086,7 @@ function presetRatingRum(rumId) {
   const rum = state.rums.find(r => r.id === rumId);
   if (rum) { ui.typ = (rum.typ||'rum'); syncTypUI(); }
   ui.selectedRatingRumId = rumId;
+  ui.chute = [];
   renderActiveDegustaceForm();
 }
 
@@ -1117,6 +1144,7 @@ function renderDegustaceForm() {
         </div>`;
     });
     html += '</div>';
+    html += chutePickerHtml('rum');
     html += `<div class="total-box"><span class="muted">Celkem</span><span class="num">${total}</span></div>`;
     html += `<button class="btn btn-primary" onclick="submitRating()">${dup ? 'Přepsat hodnocení' : 'Uložit hodnocení'}</button>`;
     html += `<div class="btn-row" style="margin-top:8px;"><button class="btn btn-ghost" onclick="backToRatingStart()">← Zpět</button></div>`;
@@ -1136,7 +1164,7 @@ function renderRatingRumPicker() {
   if (q) rows = rows.filter(r => (r.nazev||'').toLowerCase().includes(q) || (r.znacka||'').toLowerCase().includes(q));
   rows = rows.slice(0, 40);
   el.innerHTML = rows.map(r => `
-    <div class="picker-item" onclick="ui.selectedRatingRumId='${r.id}'; renderActiveDegustaceForm();">
+    <div class="picker-item" onclick="ui.selectedRatingRumId='${r.id}'; ui.chute=[]; renderActiveDegustaceForm();">
       ${esc(r.nazev)} ${r.znacka?'– '+esc(r.znacka):''}
       <div class="sub">${esc(r.puvod||'')}</div>
     </div>
@@ -1209,6 +1237,7 @@ function renderCigarDegustaceForm() {
         </div>`;
     });
     html += '</div>';
+    html += chutePickerHtml('doutnik');
     html += `<div class="total-box"><span class="muted">Celkem</span><span class="num">${total}</span></div>`;
     html += `<button class="btn btn-primary" onclick="submitCigarRating()">${dup ? 'Přepsat hodnocení' : 'Uložit hodnocení'}</button>`;
     html += `<div class="btn-row" style="margin-top:8px;"><button class="btn btn-ghost" onclick="backToRatingStart()">← Zpět</button></div>`;
@@ -1242,6 +1271,7 @@ async function submitCigarRating() {
       vzhled: ui.cigarScores.vzhled, vune: ui.cigarScores.vune, tah: ui.cigarScores.tah,
       chut: ui.cigarScores.chut, kour: ui.cigarScores.kour, horeni: ui.cigarScores.horeni, popel: ui.cigarScores.popel,
       celkem,
+      chute: (ui.chute || []).slice(),
       datum: new Date().toISOString().slice(0,10),
       _seq: Date.now(),
     };
@@ -1258,6 +1288,7 @@ async function submitCigarRating() {
     ui.selectedMember = currentUser || ui.selectedMember || null;
     ui.selectedRatingRumId = null;
     ui.cigarScores = { vzhled: 8, vune: 8, tah: 8, chut: 15, kour: 15, horeni: 15, popel: 8 };
+    ui.chute = [];
     if (ui.tsUcastId) { ui.tsQueue = (ui.tsQueue || []).filter(id => id !== rum.id); _tsAdvance(); }
     else renderActiveDegustaceForm();
 
@@ -1298,6 +1329,7 @@ function editRecentCigarRating(ratingId) {
     vzhled: Number(r.vzhled)||8, vune: Number(r.vune)||8, tah: Number(r.tah)||8,
     chut: Number(r.chut)||15, kour: Number(r.kour)||15, horeni: Number(r.horeni)||15, popel: Number(r.popel)||8,
   };
+  ui.chute = Array.isArray(r.chute) ? r.chute.slice() : [];
   renderCigarDegustaceForm();
   document.getElementById('degustaceForm').scrollIntoView({ behavior:'smooth', block:'start' });
 }
@@ -1405,6 +1437,7 @@ function renderNewRumSection() {
         : `<div class="field"><label>Surovina</label>${surovinaSelectHtml('newRumSurovina', '')}</div>`}
       ${isDoutnik ? '' : '<div class="field"><label>Obsah cukru (g/l)</label><input class="input" type="number" step="0.1" id="newRumCukr"></div>'}
     </div>
+    ${eanFieldHtml('newRumEan', ui.pendingEan || '')}
     <div class="field">
       <label>Fotka (nepovinné)</label>
       ${fotoButtonsHtml("prepNewRumFoto(this.files[0])")}
@@ -1412,7 +1445,7 @@ function renderNewRumSection() {
     </div>
     <div class="btn-row" style="margin-top:4px;">
       <button class="btn btn-primary btn-sm" onclick="createNewRum()">Přidat ${isDoutnik?'doutník':'rum'}</button>
-      <button class="btn btn-ghost btn-sm" onclick="ui.showNewRumRumy=false; renderNewRumSection();">Zpět</button>
+      <button class="btn btn-ghost btn-sm" onclick="ui.showNewRumRumy=false; ui.pendingEan=null; renderNewRumSection();">Zpět</button>
     </div>`;
 }
 
@@ -1437,6 +1470,10 @@ async function createNewRum() {
     const fotoBlob = window._newRumFotoBlob || null;
     window._newRumFotoBlob = null;
     const rum = { nazev, znacka, puvod, cena: cena ? Number(cena) : null, datum: nfVal('newRumDatum'), poznamka: '', typ: ui.typ, _seq: Date.now() };
+    const ean = readEan('newRumEan');
+    const clash = eanConflict(ean, null);
+    if (clash) { toast(`Kód ${ean} už má ${clash.nazev}${clash.znacka ? ' – ' + clash.znacka : ''}`); return; }
+    if (ean) rum.ean = ean;
     if (isDoutnik) {
       rum.format = nfVal('newRumFormat');
       rum.sila = readSila('newRumSila');
@@ -1447,6 +1484,7 @@ async function createNewRum() {
     }
     const ref = await db.collection('rums').add(rum);
     ui.showNewRumRumy = false;
+    ui.pendingEan = null;
     toast(isDoutnik ? 'Doutník přidán do katalogu' : 'Rum přidán do katalogu');
     logChange(isDoutnik ? 'Přidán doutník' : 'Přidán rum', `${nazev}${znacka?' – '+znacka:''}`);
     if (fotoBlob) await uploadRumFoto(ref.id, fotoBlob, { processed: true, silent: true });
@@ -1471,6 +1509,10 @@ async function saveRumEdit(rumId) {
     const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
     const num = (id) => { const el = document.getElementById(id); return (el && el.value) ? Number(el.value) : null; };
     const payload = { nazev, znacka, puvod, cena: cenaRaw ? Number(cenaRaw) : null, datum: val('editRumDatum') };
+    const ean = readEan('editRumEan');
+    const clash = eanConflict(ean, rumId);
+    if (clash) { toast(`Kód ${ean} už má ${clash.nazev}${clash.znacka ? ' – ' + clash.znacka : ''}`); return; }
+    payload.ean = ean || null;
     if (isDoutnik) {
       payload.format = val('editRumFormat');
       payload.sila = readSila('editRumSila');
@@ -1901,6 +1943,7 @@ async function submitRating() {
       rumId: rum.id, clen: ui.selectedMember,
       barva: ui.scores.barva, aroma: ui.scores.aroma, chut: ui.scores.chut,
       plnost: ui.scores.plnost, dojezd: ui.scores.dojezd, celkem,
+      chute: (ui.chute || []).slice(),
       datum: new Date().toISOString().slice(0,10),
       _seq: Date.now(),
     };
@@ -1917,6 +1960,7 @@ async function submitRating() {
     ui.selectedMember = currentUser || ui.selectedMember || null;
     ui.selectedRatingRumId = null;
     ui.scores = { barva: 15, aroma: 15, chut: 15, plnost: 15, dojezd: 15 };
+    ui.chute = [];
     if (ui.tsUcastId) { ui.tsQueue = (ui.tsQueue || []).filter(id => id !== rum.id); _tsAdvance(); }
     else renderActiveDegustaceForm();
 
@@ -1957,6 +2001,7 @@ function editRecentRating(ratingId) {
     barva: Number(r.barva)||15, aroma: Number(r.aroma)||15, chut: Number(r.chut)||15,
     plnost: Number(r.plnost)||15, dojezd: Number(r.dojezd)||15
   };
+  ui.chute = Array.isArray(r.chute) ? r.chute.slice() : [];
   ui.showNewRum = false;
   renderDegustaceForm();
   document.getElementById('degustaceForm').scrollIntoView({ behavior:'smooth', block:'start' });
@@ -2300,6 +2345,7 @@ function renderWishlist() {
         <div style="flex:1; min-width:0;">
           <div class="rum-name">${esc(w.znacka)} ${w.nazev?'<span class="muted" style="font-weight:400;">– '+esc(w.nazev)+'</span>':''}</div>
           <div class="rum-sub">${subParts.join(' · ')}</div>
+          ${predBoxHtml(predictForWish(w, predWho()), true)}
           ${w.poznamka ? '<div class="muted" style="font-size:12.5px;margin-top:4px;">'+esc(w.poznamka)+'</div>' : ''}
           ${hasPerm(PERM_MAZANI) ? `
           <div class="btn-row" style="margin-top:10px; flex-wrap:wrap;">
@@ -3651,8 +3697,11 @@ function renderStatistika() {
     `<div class="stat-row"><span class="stat-row-main">${esc(m.jmeno)}</span><span class="stat-row-sub">${m.count} hodn. · průměr ${m.avg}</span></div>`
   ).join('') : '<div class="empty-note">Zatím žádná data.</div>';
 
-  // --- Shoda vkusu mezi členy ---
   const memberNames = activeMembers.map(m => m.jmeno);
+  const subject = ui.statMember !== 'vse' ? ui.statMember : null;
+  html += statBadgesSectionHtml(subject, memberNames);
+
+  // --- Shoda vkusu mezi členy ---
   let pary = statPairCloseness(originRatings, memberNames, 5);
   if (ui.statMember !== 'vse') pary = pary.filter(p => p.a === ui.statMember || p.b === ui.statMember);
   html += '<div class="stat-section-title">Shoda vkusu' + (ui.statMember !== 'vse' ? ` — ${esc(ui.statMember)} ↔ ostatní` : '') + '</div>';
@@ -3698,6 +3747,8 @@ function renderStatistika() {
     html += '<div class="chart-note">Vyber člena nahoře pro jeho 3 nejlepší a 3 nejhorší.</div>';
   }
 
+  html += statChuteSectionHtml(ui.typ, originRatings, subject);
+
   // Nejlépe/nejhůře hodnocené = vždy za celý klub (průměr všech), aby to nebylo totéž co Osobní žebříček.
   const byRum = {};
   originRatings.forEach(r => { (byRum[r.rumId] = byRum[r.rumId] || []).push(Number(r.celkem)||0); });
@@ -3739,6 +3790,9 @@ function renderStatistika() {
     `<div class="stat-row"><span class="stat-row-main">${rumLabel(d.id)}</span><span class="stat-row-sub">min ${d.min} / max ${d.max} · ${d.count} hodn.</span></div>`
   ).join('') : `<div class="empty-note">Zatím málo dat (min. 3 hodnocení na ${wordJedn}).</div>`;
 
+  html += statSessionsSectionHtml(ui.typ);
+  html += statHistSectionHtml(originRatings, memberNames);
+
   html += '<div class="stat-section-title">Podle původu</div>';
   const origGroups = {};
   const keysFor = (rum) => { const l = rum ? puvodList(rum) : []; return l.length ? l : ['Neuvedeno']; };
@@ -3766,6 +3820,8 @@ function renderStatistika() {
   if (origRows.some(o => o.puvod !== 'Neuvedeno') && rumsSrc.some(r => puvodList(r).length > 1)) {
     html += '<div class="chart-note">Blendy z více zemí se počítají u každé z nich.</div>';
   }
+
+  html += statPassportSectionHtml(ui.typ, originRatings, subject);
 
   // --- Podle výrobce ---
   const vyrobci = statByProducer(rumsSrc, originRatings, 2).slice(0, 15);
@@ -3855,6 +3911,8 @@ function renderStatistika() {
 
   if (!isGuest) renderPriceQualityChart(rumsSrc, originRatings, rumIdsByOrigin, rumLabel);
   renderMemberTimelineChart(originRatings, activeMembers.map(m => m.jmeno));
+  renderStatChuteRadar(ui.typ, originRatings, subject);
+  renderScoreHistChart(originRatings, memberNames, subject);
 }
 
 function renderMemberTimelineChart(originRatings, memberNames) {
@@ -3957,6 +4015,1176 @@ function renderPriceQualityChart(rumsSrc, originRatings, rumIdsByOrigin, rumLabe
       }
     }
   });
+}
+
+/* =====================================================================
+   NOVÉ FUNKCE (12/2026): chuťové značky, odhad „shoda pro tebe",
+   degustační večery, odznaky a pas zemí, čárové kódy.
+   Vše počítá jen prohlížeč z dat, která už appka má (žádný server).
+   ===================================================================== */
+
+/* ---------- společné pomocníky ---------- */
+function ratingPoolFor(typ) { return typ === 'doutnik' ? state.cigarRatings : state.ratings; }
+function itemsOfTyp(typ) { return state.rums.filter(r => (r.typ || 'rum') === typ); }
+function avgOf(arr) { return arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : 0; }
+function sdOf(arr) {
+  if (arr.length < 2) return 0;
+  const m = avgOf(arr);
+  return Math.sqrt(arr.reduce((s, v) => s + (v - m) * (v - m), 0) / arr.length);
+}
+function fmtCz(n, dec) { return Number(n).toFixed(dec == null ? 1 : dec).replace('.', ','); }
+function czPlural(n, one, few, many) { return n === 1 ? one : (n >= 2 && n <= 4 ? few : many); }
+function itemLabel(rum) { return rum ? esc(rum.nazev) + (rum.znacka ? ' – ' + esc(rum.znacka) : '') : '?'; }
+
+// Levná „otisk" dat – při změně hodnocení se přepočítají keše.
+function poolFingerprint(pool) {
+  let s = 0;
+  for (const r of pool) s += (Number(r.celkem) || 0) * 7 + ((r.clen || '').length) + ((r.chute || []).length) * 13 + ((Number(r._seq) || 0) % 9973);
+  return pool.length + ':' + s;
+}
+
+// Načte skript jen jednou (knihovny z vendor/ se tahají až při potřebě).
+const _scriptPromises = {};
+function loadScriptOnce(src) {
+  if (!_scriptPromises[src]) {
+    _scriptPromises[src] = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => { delete _scriptPromises[src]; reject(new Error('Nepodařilo se načíst ' + src)); };
+      document.head.appendChild(s);
+    });
+  }
+  return _scriptPromises[src];
+}
+
+/* =====================================================================
+   1) CHUŤOVÉ ZNAČKY
+   Ukládají se k hodnocení člena jako pole `chute` (seznam textů ze slovníku).
+   Skupiny slovníku = osy paprskového grafu.
+   ===================================================================== */
+const CHUTE_SLOVNIK = {
+  rum: [
+    ['Ovoce', ['tropické ovoce', 'banán', 'ananas', 'citrusy', 'sušené ovoce']],
+    ['Sladké', ['karamel', 'vanilka', 'med', 'melasa', 'hnědý cukr']],
+    ['Koření', ['skořice', 'hřebíček', 'muškát', 'pepř', 'zázvor']],
+    ['Dřevo a kouř', ['dub', 'cedr', 'kokos', 'kouř']],
+    ['Ořechy a pečivo', ['oříšky', 'mandle', 'toust', 'máslo']],
+    ['Kakao, káva, tabák', ['čokoláda', 'káva', 'tabák', 'kůže']],
+    ['Byliny a květy', ['květiny', 'bylinky', 'tráva', 'máta']],
+    ['Funky', ['estery (funky)', 'přezrálé ovoce', 'lak / aceton', 'slaná / olivy']],
+  ],
+  doutnik: [
+    ['Zemité', ['zemitá', 'minerální', 'houby', 'kůže']],
+    ['Dřevo', ['cedr', 'dub', 'dřevitá']],
+    ['Koření', ['pepř', 'skořice', 'muškát', 'chilli']],
+    ['Sladké', ['med', 'karamel', 'vanilka', 'sušené ovoce']],
+    ['Kakao a káva', ['kakao', 'čokoláda', 'espresso', 'káva s mlékem']],
+    ['Krémové', ['krémová', 'oříšky', 'máslo', 'toust']],
+    ['Byliny a květy', ['bylinky', 'seno', 'květiny', 'citrusy']],
+    ['Tabák a kouř', ['tabák', 'pražené', 'kouř', 'sladký tabák']],
+  ],
+};
+
+function chuteGroups(typ) { return CHUTE_SLOVNIK[typ === 'doutnik' ? 'doutnik' : 'rum']; }
+function chuteGroupIndex(typ, tag) {
+  const g = chuteGroups(typ);
+  for (let i = 0; i < g.length; i++) if (g[i][1].includes(tag)) return i;
+  return -1;
+}
+
+// Souhrn značek pro sadu hodnocení: počty značek, skupin, top 3.
+function chuteProfile(ratings, typ) {
+  const groups = chuteGroups(typ);
+  const perGroup = groups.map(() => 0);
+  const perTag = {};
+  let total = 0, nWith = 0;
+  ratings.forEach(r => {
+    const tags = Array.isArray(r.chute) ? r.chute : [];
+    if (tags.length) nWith++;
+    tags.forEach(t => {
+      const gi = chuteGroupIndex(typ, t);
+      if (gi < 0) return;
+      perTag[t] = (perTag[t] || 0) + 1;
+      perGroup[gi]++;
+      total++;
+    });
+  });
+  const top = Object.keys(perTag).sort((a, b) => perTag[b] - perTag[a] || a.localeCompare(b, 'cs'));
+  const shares = perGroup.map(v => total ? Math.round(v / total * 100) : 0);
+  return { total, nWith, perTag, perGroup, shares, top3: top.slice(0, 3), top };
+}
+
+function chutePickerHtml(typ) {
+  const sel = ui.chute || [];
+  const groups = chuteGroups(typ);
+  return `
+    <div class="field chut-field">
+      <label>4. Chuťové tóny <span class="muted" style="font-weight:400;">(nepovinné – ťukni, co cítíš)</span></label>
+      ${groups.map(([g, tags]) => `
+        <div class="chut-group">
+          <div class="chut-group-name">${esc(g)}</div>
+          <div class="chut-chips">${tags.map(t =>
+            `<button type="button" class="chut-chip${sel.includes(t) ? ' active' : ''}" data-tag="${esc(t)}" onclick="toggleChut(this)">${esc(t)}</button>`
+          ).join('')}</div>
+        </div>`).join('')}
+    </div>`;
+}
+
+function toggleChut(btn) {
+  const tag = btn.getAttribute('data-tag');
+  ui.chute = ui.chute || [];
+  const i = ui.chute.indexOf(tag);
+  if (i >= 0) ui.chute.splice(i, 1); else ui.chute.push(tag);
+  btn.classList.toggle('active', i < 0);
+}
+
+function chuteChipsHtml(tags) {
+  return tags.map(t => `<span class="chut-chip static">${esc(t)}</span>`).join('');
+}
+
+// Paprskový graf – instance podle id plátna, ať se dají překreslovat.
+const _radarCharts = {};
+function renderRadarChart(canvasId, typ, datasets) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || typeof Chart === 'undefined') return;
+  if (_radarCharts[canvasId]) { _radarCharts[canvasId].destroy(); delete _radarCharts[canvasId]; }
+  const textColor = cssVarVal('--ink-soft');
+  const gridColor = cssVarVal('--line');
+  const maxVal = Math.max(10, ...datasets.flatMap(d => d.values));
+  _radarCharts[canvasId] = new Chart(canvas, {
+    type: 'radar',
+    data: {
+      labels: chuteGroups(typ).map(g => g[0]),
+      datasets: datasets.map(d => {
+        const color = cssVarVal(d.colorVar);
+        return {
+          label: d.label, data: d.values, borderColor: color, backgroundColor: color + '33',
+          borderWidth: 2, pointRadius: 2, pointBackgroundColor: color,
+        };
+      }),
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      scales: {
+        r: {
+          min: 0, suggestedMax: Math.ceil(maxVal / 10) * 10,
+          angleLines: { color: gridColor }, grid: { color: gridColor },
+          pointLabels: { color: textColor, font: { size: 11 } },
+          ticks: { display: false },
+        },
+      },
+      plugins: {
+        legend: { display: datasets.length > 1, position: 'bottom', labels: { color: textColor, usePointStyle: true } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${ctx.raw} % značek` } },
+      },
+    },
+  });
+}
+
+// Blok do detailu položky (profil lahve / doutníku).
+function chuteDetailHtml(rumId, typ) {
+  const pool = ratingPoolFor(typ);
+  const prof = chuteProfile(pool.filter(r => r.rumId === rumId), typ);
+  if (!prof.total) return '';
+  return `
+    <div class="chut-detail">
+      <div class="muted" style="font-size:12px;">Chuťový profil <span class="muted">(z ${prof.nWith} ${czPlural(prof.nWith, 'hodnocení', 'hodnocení', 'hodnocení')})</span></div>
+      <div style="margin-top:4px;">${chuteChipsHtml(prof.top3)}</div>
+      <div class="chart-wrap chart-wrap-radar"><canvas id="detailRadar"></canvas></div>
+    </div>`;
+}
+function renderDetailRadar(rumId, typ) {
+  if (!document.getElementById('detailRadar')) return;
+  const pool = ratingPoolFor(typ);
+  const item = chuteProfile(pool.filter(r => r.rumId === rumId), typ);
+  const club = chuteProfile(pool, typ);
+  renderRadarChart('detailRadar', typ, [
+    { label: typ === 'doutnik' ? 'Tento doutník' : 'Tento rum', values: item.shares, colorVar: '--series-2' },
+    { label: 'Průměr klubu', values: club.shares, colorVar: '--series-1' },
+  ]);
+}
+
+// Co členovi chutná: průměrná odchylka jeho skóre od jeho průměru u hodnocení se značkou.
+function chuteLikes(ratings) {
+  const mine = ratings.filter(r => Array.isArray(r.chute) && r.chute.length);
+  if (mine.length < 3) return { up: [], down: [] };
+  const base = avgOf(ratings.map(r => Number(r.celkem) || 0));
+  const byTag = {};
+  mine.forEach(r => r.chute.forEach(t => { (byTag[t] = byTag[t] || []).push((Number(r.celkem) || 0) - base); }));
+  const rows = Object.keys(byTag).filter(t => byTag[t].length >= 2).map(t => ({ tag: t, dev: avgOf(byTag[t]), n: byTag[t].length }));
+  return {
+    up: rows.filter(r => r.dev > 0.5).sort((a, b) => b.dev - a.dev).slice(0, 3),
+    down: rows.filter(r => r.dev < -0.5).sort((a, b) => a.dev - b.dev).slice(0, 3),
+  };
+}
+
+function statChuteSectionHtml(typ, ratingsSrc, subject) {
+  const club = chuteProfile(ratingsSrc, typ);
+  let h = '<div class="stat-section-title">Chuťový profil' + (subject ? ` — ${esc(subject)}` : ' klubu') + '</div>';
+  if (!club.total) {
+    return h + '<div class="empty-note">Zatím nikdo nezadal chuťové tóny. Přidávají se při hodnocení (nepovinné, bod 4 ve formuláři).</div>';
+  }
+  if (subject) {
+    const mineR = ratingsSrc.filter(r => r.clen === subject);
+    const mine = chuteProfile(mineR, typ);
+    if (!mine.total) {
+      h += `<div class="empty-note">${esc(subject)} zatím chuťové tóny nezadal/a.</div>`;
+    } else {
+      h += `<div class="muted" style="font-size:12px;">Nejčastěji cítí: ${chuteChipsHtml(mine.top.slice(0, 5))}</div>`;
+      const likes = chuteLikes(mineR);
+      if (likes.up.length) h += `<div class="stat-row"><span class="stat-row-main">👍 Nejvíc boduje u tónů</span><span class="stat-row-sub">${likes.up.map(l => `${esc(l.tag)} (+${fmtCz(l.dev)})`).join(', ')}</span></div>`;
+      if (likes.down.length) h += `<div class="stat-row"><span class="stat-row-main">👎 Nejméně u tónů</span><span class="stat-row-sub">${likes.down.map(l => `${esc(l.tag)} (${fmtCz(l.dev)})`).join(', ')}</span></div>`;
+    }
+  } else {
+    h += `<div class="muted" style="font-size:12px;">Nejčastější tóny v klubu: ${chuteChipsHtml(club.top.slice(0, 6))}</div>`;
+  }
+  h += `<div class="chart-card"><div class="chart-wrap chart-wrap-radar"><canvas id="chartChuteRadar"></canvas></div>
+    <div class="chart-note">Podíl značek v každé skupině chutí (z ${club.nWith} hodnocení se značkami). ${subject ? 'Porovnání s celým klubem.' : 'Pro profil člena ho vyber nahoře.'}</div></div>`;
+  return h;
+}
+function renderStatChuteRadar(typ, ratingsSrc, subject) {
+  if (!document.getElementById('chartChuteRadar')) return;
+  const club = chuteProfile(ratingsSrc, typ);
+  const sets = [];
+  if (subject) {
+    const mine = chuteProfile(ratingsSrc.filter(r => r.clen === subject), typ);
+    if (mine.total) sets.push({ label: subject, values: mine.shares, colorVar: '--series-2' });
+  }
+  sets.push({ label: 'Klub', values: club.shares, colorVar: '--series-1' });
+  renderRadarChart('chartChuteRadar', typ, sets);
+}
+
+/* =====================================================================
+   2) ODHAD „SHODA PRO TEBE"
+   Kolaborativní filtrování: co ohodnotili členové s podobným vkusem
+   (Pearsonova korelace, stejně jako „Shoda vkusu"), přepočtené na tvoji
+   stupnici. Když chybí podobní hodnotitelé, vezme se odchylka ostatních,
+   a u úplně neznámé položky tvoje hodnocení stejného výrobce / země.
+   ===================================================================== */
+const PRED_MIN_OWN = 5;      // od kolika vlastních hodnocení odhad ukazovat
+const PRED_MIN_COMMON = 3;   // min. společných položek pro podobnost dvou členů
+const _predCache = {};
+
+function predModel(typ) {
+  const pool = ratingPoolFor(typ);
+  const key = typ + '|' + poolFingerprint(pool);
+  if (_predCache[typ] && _predCache[typ].key === key) return _predCache[typ];
+  const members = {};
+  pool.forEach(r => {
+    if (!r.clen) return;
+    const m = members[r.clen] = members[r.clen] || { byItem: {}, scores: [] };
+    const v = Number(r.celkem) || 0;
+    m.byItem[r.rumId] = v;
+    m.scores.push(v);
+  });
+  Object.values(members).forEach(m => { m.n = m.scores.length; m.mean = avgOf(m.scores); });
+  const names = Object.keys(members);
+  const sims = {};
+  names.forEach(a => { sims[a] = {}; });
+  for (let i = 0; i < names.length; i++) {
+    for (let j = i + 1; j < names.length; j++) {
+      const A = members[names[i]].byItem, B = members[names[j]].byItem;
+      const xs = [], ys = [];
+      Object.keys(A).forEach(id => { if (B[id] != null) { xs.push(A[id]); ys.push(B[id]); } });
+      let s = null;
+      if (xs.length >= PRED_MIN_COMMON) {
+        const mx = avgOf(xs), my = avgOf(ys);
+        let num = 0, dx = 0, dy = 0;
+        for (let k = 0; k < xs.length; k++) { num += (xs[k] - mx) * (ys[k] - my); dx += (xs[k] - mx) ** 2; dy += (ys[k] - my) ** 2; }
+        s = (dx && dy) ? num / Math.sqrt(dx * dy) : 0;
+        // malé vzorky tlumíme (3 společné = poloviční váha, 10+ = skoro plná)
+        s *= xs.length / (xs.length + 3);
+      }
+      sims[names[i]][names[j]] = s;
+      sims[names[j]][names[i]] = s;
+    }
+  }
+  _predCache[typ] = { key, members, sims };
+  return _predCache[typ];
+}
+
+// Odhad z výrobce a zemí (pro neznámé položky a wishlist).
+function predictFromContent(me, producer, origins, typ) {
+  const prodKey = (producer || '').trim().toLowerCase();
+  const origSet = new Set((origins || []).map(o => countryCanon(o)));
+  let wsum = 0, dsum = 0, nProd = 0, nOrig = 0;
+  Object.keys(me.byItem).forEach(id => {
+    const rum = state.rums.find(r => r.id === id);
+    if (!rum) return;
+    const sameProd = prodKey && (rum.nazev || '').trim().toLowerCase() === prodKey;
+    const sameOrig = puvodList(rum).some(o => origSet.has(countryCanon(o)));
+    const w = (sameProd ? 2 : 0) + (sameOrig ? 1 : 0);
+    if (!w) return;
+    if (sameProd) nProd++;
+    if (sameOrig) nOrig++;
+    wsum += w;
+    dsum += w * (me.byItem[id] - me.mean);
+  });
+  if (!wsum) return null;
+  const dev = dsum / (wsum + 2);   // přitažení k průměru, když je dat málo
+  const parts = [];
+  if (nProd) parts.push(`${nProd}× stejný výrobce`);
+  if (nOrig) parts.push(`${nOrig}× stejná země`);
+  return { score: me.mean + dev, basis: 'podle tvých hodnocení (' + parts.join(', ') + ')' };
+}
+
+function predFinish(me, raw) {
+  if (!raw) return null;
+  const score = Math.max(0, Math.min(100, raw.score));
+  let below = 0;
+  me.scores.forEach(v => { if (v < score) below += 1; else if (v === score) below += 0.5; });
+  const match = Math.round(below / me.scores.length * 100);
+  return { score, match, basis: raw.basis };
+}
+
+function predictForItem(rumId, who, typ) {
+  if (!who) return null;
+  const model = predModel(typ);
+  const me = model.members[who];
+  if (!me || me.n < PRED_MIN_OWN || me.byItem[rumId] != null) return null;
+  const pool = ratingPoolFor(typ);
+  const raters = pool.filter(r => r.rumId === rumId && r.clen && r.clen !== who);
+  let num = 0, den = 0, used = 0;
+  raters.forEach(r => {
+    const s = model.sims[who] ? model.sims[who][r.clen] : null;
+    const o = model.members[r.clen];
+    if (s != null && s > 0.05 && o && o.n >= 3) { num += s * ((Number(r.celkem) || 0) - o.mean); den += s; used++; }
+  });
+  if (used) {
+    return predFinish(me, { score: me.mean + num / den, basis: `podle ${used} ${czPlural(used, 'člena', 'členů', 'členů')} s podobným vkusem` });
+  }
+  if (raters.length) {
+    const dev = avgOf(raters.map(r => (Number(r.celkem) || 0) - (model.members[r.clen] ? model.members[r.clen].mean : (Number(r.celkem) || 0))));
+    return predFinish(me, { score: me.mean + dev, basis: 'podle hodnocení ostatních (s tvým vkusem se zatím moc nepotkali)' });
+  }
+  const rum = state.rums.find(r => r.id === rumId);
+  if (!rum) return null;
+  return predFinish(me, predictFromContent(me, rum.nazev, puvodList(rum), typ));
+}
+
+function predictForWish(w, who) {
+  if (!who) return null;
+  const typ = (w.typ || 'rum');
+  // položka z wishlistu už může být v katalogu (stejná značka + název)
+  const k = (s) => (s || '').trim().toLowerCase();
+  const inCat = itemsOfTyp(typ).find(r => k(r.nazev) === k(w.znacka) && k(r.znacka) === k(w.nazev));
+  if (inCat) return predictForItem(inCat.id, who, typ);
+  const me = predModel(typ).members[who];
+  if (!me || me.n < PRED_MIN_OWN) return null;
+  return predFinish(me, predictFromContent(me, w.znacka, puvodList(w.puvod || ''), typ));
+}
+
+function predMatchLabel(m) {
+  if (m >= 70) return { txt: 'skvělá shoda', cls: 'pred-hi' };
+  if (m >= 40) return { txt: 'průměrná shoda', cls: 'pred-mid' };
+  return { txt: 'slabá shoda', cls: 'pred-lo' };
+}
+function predBoxHtml(p, compact) {
+  if (!p) return '';
+  const l = predMatchLabel(p.match);
+  if (compact) return `<div class="pred-line ${l.cls}">🔮 odhad pro tebe <b>${Math.round(p.score)} b.</b> · ${l.txt} ${p.match} %</div>`;
+  return `
+    <div class="pred-box ${l.cls}">
+      <div>🔮 Odhad pro tebe <b>${Math.round(p.score)} b.</b> · ${l.txt} <b>${p.match} %</b></div>
+      <div class="pred-basis">${esc(p.basis)}. Shoda = kolik procent toho, co jsi hodnotil/a, by tahle položka překonala.</div>
+    </div>`;
+}
+// Kdo je „ty" pro odhad: přihlášený člen, admin s vybraným členem.
+function predWho() { return currentUser || (isAdmin ? ui.selectedMember : null) || null; }
+
+/* =====================================================================
+   3) DEGUSTAČNÍ VEČERY A ROZLOŽENÍ ZNÁMEK
+   Večer = Účast s naplánovanou degustací (degustaceVzorky), jinak den,
+   kdy hodnotili aspoň 3 lidé aspoň 2 vzorky.
+   Shoda hodnotitelů = Kendallův koeficient shody W (0 = každý jinak,
+   1 = všichni seřadili vzorky stejně).
+   ===================================================================== */
+function ranksWithTies(values) {
+  const idx = values.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]);
+  const ranks = new Array(values.length);
+  let i = 0;
+  while (i < idx.length) {
+    let j = i;
+    while (j + 1 < idx.length && idx[j + 1][0] === idx[i][0]) j++;
+    const r = (i + j) / 2 + 1;
+    for (let k = i; k <= j; k++) ranks[idx[k][1]] = r;
+    i = j + 1;
+  }
+  return ranks;
+}
+
+// matrix[rater][item] – úplná matice. Vrací W v 0..1 nebo null.
+function kendallW(matrix) {
+  const m = matrix.length;
+  if (m < 2) return null;
+  const n = matrix[0].length;
+  if (n < 3) return null;
+  const rankRows = matrix.map(ranksWithTies);
+  let T = 0;
+  matrix.forEach(row => {
+    const c = {};
+    row.forEach(v => { c[v] = (c[v] || 0) + 1; });
+    Object.values(c).forEach(t => { if (t > 1) T += t * t * t - t; });
+  });
+  const Rj = [];
+  for (let j = 0; j < n; j++) Rj.push(rankRows.reduce((s, row) => s + row[j], 0));
+  const Rbar = avgOf(Rj);
+  const S = Rj.reduce((s, r) => s + (r - Rbar) ** 2, 0);
+  const den = m * m * (n * n * n - n) - m * T;
+  if (den <= 0) return null;
+  return Math.max(0, Math.min(1, 12 * S / den));
+}
+
+// Největší úplný blok „hodnotitelé × vzorky" (každý hodnotil každý vzorek).
+function completeBlock(ratings) {
+  const by = {};
+  ratings.forEach(r => { (by[r.rumId] = by[r.rumId] || {})[r.clen] = Number(r.celkem) || 0; });
+  // Postupně vyhazuje vzorek s nejméně hodnoceními; ze všech mezikroků vybere blok
+  // s nejvíc daty (lidé × vzorky), víc hodnotitelů má přednost.
+  let items = Object.keys(by);
+  let best = null;
+  while (items.length >= 3) {
+    const raters = Object.keys(by[items[0]]).filter(c => items.every(id => by[id][c] != null));
+    if (raters.length >= 2) {
+      const score = raters.length * items.length + raters.length * 0.5;
+      if (!best || score > best.score) best = { score, items, raters };
+    }
+    items = items.slice().sort((a, b) => Object.keys(by[a]).length - Object.keys(by[b]).length).slice(1);
+  }
+  return best ? { items: best.items, raters: best.raters, matrix: best.raters.map(c => best.items.map(id => by[id][c])) } : null;
+}
+
+function tastingSessions(typ) {
+  const pool = ratingPoolFor(typ);
+  const sessions = [];
+  const usedDates = new Set();
+  (state.ucasti || []).forEach(u => {
+    const vz = (u.degustaceVzorky || []).filter(id => state.rums.some(r => r.id === id));
+    if (vz.length < 2 || (u.degustaceTyp || 'rum') !== typ) return;
+    const set = new Set(vz);
+    const lidi = new Set(u.ucastnici || []);
+    let rs = pool.filter(r => set.has(r.rumId));
+    if (lidi.size) { const only = rs.filter(r => lidi.has(r.clen)); if (only.length) rs = only; }
+    if (!rs.length) return;
+    sessions.push({ datum: u.datum || '', misto: u.misto || '', items: vz, ratings: rs });
+    if (u.datum) usedDates.add(u.datum);
+  });
+  const byDate = {};
+  pool.forEach(r => { if (/^\d{4}-\d{2}-\d{2}$/.test(r.datum || '')) (byDate[r.datum] = byDate[r.datum] || []).push(r); });
+  Object.keys(byDate).forEach(d => {
+    if (usedDates.has(d)) return;
+    const rs = byDate[d];
+    const raters = new Set(rs.map(r => r.clen)), items = new Set(rs.map(r => r.rumId));
+    if (raters.size >= 3 && items.size >= 2) sessions.push({ datum: d, misto: '', items: [...items], ratings: rs });
+  });
+  return sessions.map(s => {
+    const byItem = {};
+    s.ratings.forEach(r => { (byItem[r.rumId] = byItem[r.rumId] || []).push(Number(r.celkem) || 0); });
+    const agg = Object.keys(byItem).filter(id => byItem[id].length >= 2).map(id => ({
+      id, avg: avgOf(byItem[id]), sd: sdOf(byItem[id]), min: Math.min(...byItem[id]), max: Math.max(...byItem[id]), n: byItem[id].length,
+    }));
+    const block = completeBlock(s.ratings);
+    return Object.assign(s, {
+      raters: new Set(s.ratings.map(r => r.clen)).size,
+      winner: agg.slice().sort((a, b) => b.avg - a.avg)[0] || null,
+      divisive: agg.length >= 2 ? agg.slice().sort((a, b) => b.sd - a.sd)[0] : null,
+      consensus: agg.length >= 2 ? agg.slice().sort((a, b) => a.sd - b.sd)[0] : null,
+      W: block ? kendallW(block.matrix) : null,
+      wRaters: block ? block.raters.length : 0, wItems: block ? block.items.length : 0,
+    });
+  }).sort((a, b) => (b.datum || '').localeCompare(a.datum || ''));
+}
+
+function shodaLabel(W) {
+  if (W >= 0.7) return 'velká shoda';
+  if (W >= 0.4) return 'střední shoda';
+  if (W >= 0.2) return 'malá shoda';
+  return 'každý jinak';
+}
+
+function statSessionsSectionHtml(typ) {
+  const word = typ === 'doutnik' ? 'doutník' : 'rum';
+  const sessions = tastingSessions(typ).slice(0, 6);
+  let h = '<div class="stat-section-title">Degustační večery</div>';
+  if (!sessions.length) {
+    return h + `<div class="empty-note">Zatím žádný večer s aspoň 3 hodnotiteli a 2 vzorky. Večery se berou z Účasti s naplánovanou degustací, případně ze dnů, kdy hodnotili aspoň 3 lidé.</div>`;
+  }
+  const lbl = (id) => itemLabel(state.rums.find(r => r.id === id));
+  h += sessions.map(s => {
+    const head = [s.datum ? formatDatumCz(s.datum) : 'bez data', s.misto ? esc(s.misto) : null].filter(Boolean).join(' · ');
+    let rows = `<div class="session-meta">${s.items.length} ${czPlural(s.items.length, 'vzorek', 'vzorky', 'vzorků')} · ${s.raters} ${czPlural(s.raters, 'hodnotitel', 'hodnotitelé', 'hodnotitelů')}</div>`;
+    const row = (ico, title, val, sub) => `<div class="session-row"><span class="session-ico">${ico}</span><div><div>${title}: <b>${val}</b></div><div class="stat-row-sub">${sub}</div></div></div>`;
+    if (s.winner) rows += row('🏆', 'Vítěz', lbl(s.winner.id), `Ø ${fmtCz(s.winner.avg)} b.`);
+    if (s.W != null) rows += row('🤝', 'Shoda hodnotitelů', `${Math.round(s.W * 100)} %`, `${shodaLabel(s.W)} · ${s.wRaters} lidí × ${s.wItems} vzorků`);
+    if (s.divisive && s.divisive.sd > 0) rows += row('⚡', 'Nejrozporuplnější', lbl(s.divisive.id), `známky ${s.divisive.min}–${s.divisive.max} b.`);
+    if (s.consensus && s.divisive && s.consensus.id !== s.divisive.id) rows += row('🎯', 'Nejsvornější', lbl(s.consensus.id), `rozptyl ± ${fmtCz(s.consensus.sd)} b.`);
+    return `<div class="card session-card"><div class="stat-year-head" style="margin-top:0;">${head}</div>${rows}</div>`;
+  }).join('');
+  h += `<div class="chart-note">Shoda hodnotitelů (Kendallovo W) říká, nakolik lidé seřadili vzorky stejně – 100 % = všichni stejné pořadí, 0 % = každý úplně jinak. Počítá se jen z lidí, kteří hodnotili všechny vzorky večera (min. 2 lidé a 3 vzorky). Nejrozporuplnější ${word} = největší rozptyl známek.</div>`;
+  return h;
+}
+
+// Histogram známek: člen vs. klub, nebo všichni členové.
+let _chartScoreHist = null;
+function statHistSectionHtml(ratingsSrc, memberNames) {
+  let h = '<div class="stat-section-title">Rozložení známek</div>';
+  const rows = memberNames.map(name => {
+    const v = ratingsSrc.filter(r => r.clen === name).map(r => Number(r.celkem) || 0);
+    return v.length >= 5 ? { name, n: v.length, avg: avgOf(v), sd: sdOf(v), min: Math.min(...v), max: Math.max(...v) } : null;
+  }).filter(Boolean);
+  if (!rows.length) return h + '<div class="empty-note">Zatím málo dat (min. 5 hodnocení od člena).</div>';
+  h += rows.map(r => `<div class="stat-row"><span class="stat-row-main">${esc(r.name)}</span><span class="stat-row-sub">Ø ${fmtCz(r.avg)} · rozptyl ± ${fmtCz(r.sd)} · ${r.min}–${r.max} b.</span></div>`).join('');
+  h += `<div class="chart-card"><div class="chart-wrap"><canvas id="chartScoreHist"></canvas></div><div class="chart-note" id="chartScoreHistNote"></div></div>`;
+  return h;
+}
+function renderScoreHistChart(ratingsSrc, memberNames, subject) {
+  const canvas = document.getElementById('chartScoreHist');
+  if (!canvas || typeof Chart === 'undefined') return;
+  if (_chartScoreHist) { _chartScoreHist.destroy(); _chartScoreHist = null; }
+  const all = ratingsSrc.map(r => Number(r.celkem) || 0);
+  if (!all.length) return;
+  const lo = Math.floor(Math.min(...all) / 5) * 5, hi = Math.floor(Math.max(...all) / 5) * 5;
+  const bins = [];
+  for (let b = lo; b <= hi; b += 5) bins.push(b);
+  const pct = (vals) => bins.map(b => vals.length ? Math.round(vals.filter(v => v >= b && v < b + 5).length / vals.length * 100) : 0);
+  const seriesVars = ['--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6'];
+  let sets;
+  if (subject) {
+    sets = [
+      { label: subject, data: pct(ratingsSrc.filter(r => r.clen === subject).map(r => Number(r.celkem) || 0)), colorVar: '--series-2' },
+      { label: 'Klub', data: pct(all), colorVar: '--series-1' },
+    ];
+  } else {
+    sets = memberNames.map(name => ({ name, v: ratingsSrc.filter(r => r.clen === name).map(r => Number(r.celkem) || 0) }))
+      .filter(x => x.v.length >= 5)
+      .map((x, i) => ({ label: x.name, data: pct(x.v), colorVar: seriesVars[i % seriesVars.length] }));
+  }
+  const textColor = cssVarVal('--ink-soft'), gridColor = cssVarVal('--line');
+  _chartScoreHist = new Chart(canvas, {
+    type: 'bar',
+    data: {
+      labels: bins.map(b => `${b}–${b + 4}`),
+      datasets: sets.map(s => { const c = cssVarVal(s.colorVar); return { label: s.label, data: s.data, backgroundColor: c + 'cc', borderColor: c, borderWidth: 1 }; }),
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      scales: {
+        x: { grid: { display: false }, ticks: { color: textColor } },
+        y: { grid: { color: gridColor }, ticks: { color: textColor, callback: v => v + ' %' } },
+      },
+      plugins: {
+        legend: { position: 'bottom', labels: { color: textColor, usePointStyle: true } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${ctx.raw} % známek` } },
+      },
+    },
+  });
+  const note = document.getElementById('chartScoreHistNote');
+  if (note) note.textContent = 'Kolik procent svých známek dal každý do daného pásma bodů. Úzký sloupec = boduje vyrovnaně, široký = používá celou stupnici.';
+}
+
+/* =====================================================================
+   4) ZEMĚ: sjednocení zápisu, vlajky, pas zemí, mapa
+   Data v databázi se NEMĚNÍ – jen se při zobrazení převádí přes tabulku.
+   [kanonický název, ISO alpha-2, ISO numerický kód (mapa), ...další zápisy]
+   ===================================================================== */
+const COUNTRY_TABLE = [
+  ['Dominikána', 'DO', '214', 'dominikanska republika', 'dominican republic'],
+  ['Nikaragua', 'NI', '558', 'nicaragua'],
+  ['Kuba', 'CU', '192', 'cuba'],
+  ['Honduras', 'HN', '340'],
+  ['Barbados', 'BB', '052'],
+  ['Guatemala', 'GT', '320'],
+  ['Jamajka', 'JM', '388', 'jamaica'],
+  ['Guyana', 'GY', '328'],
+  ['Venezuela', 'VE', '862'],
+  ['Mexiko', 'MX', '484', 'mexico'],
+  ['Svatá Lucie', 'LC', '662', 'st. lucia', 'st lucia', 'saint lucia', 'sv. lucie'],
+  ['Antigua', 'AG', '028', 'antiqua', 'antigua a barbuda'],
+  ['Panama', 'PA', '591'],
+  ['USA', 'US', '840', 'spojene staty', 'spojene staty americke'],
+  ['Bulharsko', 'BG', '100'],
+  ['Kolumbie', 'CO', '170', 'colombia'],
+  ['Salvador', 'SV', '222', 'el salvador'],
+  ['Švédsko', 'SE', '752'],
+  ['Dánsko', 'DK', '208'],
+  ['Martinik', 'MQ', '474', 'martinique'],
+  ['Guadeloupe', 'GP', '312', 'guadalupe'],
+  ['Filipíny', 'PH', '608'],
+  ['Thajsko', 'TH', '764'],
+  ['Indonésie', 'ID', '360', 'sumatra', 'java', 'java (indonesie)'],
+  ['Myanmar', 'MM', '104', 'myanmar (barma)', 'barma'],
+  ['Haiti', 'HT', '332'],
+  ['Trinidad a Tobago', 'TT', '780', 'trinidad'],
+  ['Peru', 'PE', '604'],
+  ['Kostarika', 'CR', '188', 'costa rica'],
+  ['Ekvádor', 'EC', '218', 'ecuador'],
+  ['Brazílie', 'BR', '076', 'brazil'],
+  ['Fidži', 'FJ', '242', 'fiji'],
+  ['Mauricius', 'MU', '480', 'mauritius'],
+  ['Réunion', 'RE', '638'],
+  ['Indie', 'IN', '356'],
+  ['Austrálie', 'AU', '036'],
+  ['Česko', 'CZ', '203', 'ceska republika', 'cr'],
+  ['Německo', 'DE', '276'],
+  ['Francie', 'FR', '250'],
+  ['Španělsko', 'ES', '724', 'kanarske ostrovy'],
+  ['Portugalsko', 'PT', '620', 'madeira'],
+  ['Itálie', 'IT', '380'],
+  ['Velká Británie', 'GB', '826', 'anglie', 'skotsko', 'uk'],
+  ['Japonsko', 'JP', '392'],
+  ['Tchaj-wan', 'TW', '158'],
+  ['Belize', 'BZ', '084'],
+  ['Grenada', 'GD', '308'],
+  ['Bahamy', 'BS', '044'],
+  ['Bermudy', 'BM', '060'],
+  ['Portoriko', 'PR', '630', 'puerto rico'],
+  ['Svatý Vincenc', 'VC', '670', 'st. vincent', 'svaty vincenc a grenadiny'],
+  ['Svatý Kryštof a Nevis', 'KN', '659', 'st. kitts'],
+  ['Dominika', 'DM', '212'],
+  ['Paraguay', 'PY', '600'],
+  ['Argentina', 'AR', '032'],
+  ['Kamerun', 'CM', '120', 'cameroon'],
+  ['Jihoafrická republika', 'ZA', '710'],
+  ['Nový Zéland', 'NZ', '554'],
+  ['Kanada', 'CA', '124'],
+  ['Rakousko', 'AT', '040'],
+  ['Nizozemsko', 'NL', '528', 'holandsko'],
+  ['Polsko', 'PL', '616'],
+  ['Madagaskar', 'MG', '450'],
+  ['Vietnam', 'VN', '704'],
+  ['Malajsie', 'MY', '458'],
+];
+const CARIBBEAN_ISO = new Set(['CU', 'DO', 'JM', 'BB', 'HT', 'TT', 'MQ', 'GP', 'LC', 'AG', 'GD', 'VC', 'KN', 'BS', 'PR', 'DM']);
+
+function normCountryKey(s) {
+  return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+const _countryIndex = (() => {
+  const idx = {};
+  COUNTRY_TABLE.forEach(row => {
+    const info = { name: row[0], iso2: row[1], num: row[2] };
+    [row[0], ...row.slice(3)].forEach(alias => { idx[normCountryKey(alias)] = info; });
+  });
+  return idx;
+})();
+function countryInfo(raw) {
+  const k = normCountryKey(raw);
+  return _countryIndex[k] || (k ? { name: String(raw).trim(), iso2: null, num: null } : null);
+}
+function countryCanon(raw) { const c = countryInfo(raw); return c ? c.name : ''; }
+function flagEmoji(iso2) {
+  if (!iso2 || iso2.length !== 2) return '🏳️';
+  return String.fromCodePoint(...iso2.toUpperCase().split('').map(c => 0x1F1E6 + c.charCodeAt(0) - 65));
+}
+
+// Země z hodnocení: { název: { info, n (hodnocení), items:Set } }
+function countriesFromRatings(ratings) {
+  const out = {};
+  const rumById = {};
+  state.rums.forEach(r => { rumById[r.id] = r; });
+  ratings.forEach(r => {
+    const rum = rumById[r.rumId];
+    if (!rum) return;
+    puvodList(rum).forEach(p => {
+      const c = countryInfo(p);
+      if (!c) return;
+      const o = out[c.name] = out[c.name] || { info: c, n: 0, items: new Set() };
+      o.n++;
+      o.items.add(rum.id);
+    });
+  });
+  return out;
+}
+
+function statPassportSectionHtml(typ, ratingsSrc, subject) {
+  const word = typ === 'doutnik' ? 'doutníků' : 'rumů';
+  const rs = subject ? ratingsSrc.filter(r => r.clen === subject) : ratingsSrc;
+  const mine = countriesFromRatings(rs);
+  const catalog = new Set();
+  itemsOfTyp(typ).forEach(r => puvodList(r).forEach(p => { const c = countryInfo(p); if (c) catalog.add(c.name); }));
+  const names = Object.keys(mine).sort((a, b) => mine[b].items.size - mine[a].items.size || a.localeCompare(b, 'cs'));
+  let h = '<div class="stat-section-title">Pas zemí' + (subject ? ` — ${esc(subject)}` : ' klubu') + '</div>';
+  if (!names.length) return h + '<div class="empty-note">Zatím žádné ochutnané země.</div>';
+  h += `<div class="muted" style="font-size:12.5px;margin-bottom:6px;">Ochutnáno <b>${names.length}</b> z ${catalog.size} zemí v katalogu ${word}.</div>`;
+  h += '<div class="flag-chips">' + names.map(n =>
+    `<span class="flag-chip" title="${esc(n)}">${flagEmoji(mine[n].info.iso2)} ${esc(n)} <b>${mine[n].items.size}</b></span>`
+  ).join('') + '</div>';
+  const missing = [...catalog].filter(n => !mine[n]).sort((a, b) => a.localeCompare(b, 'cs'));
+  if (subject && missing.length) {
+    h += `<div class="muted" style="font-size:12px;margin-top:6px;">Ještě chybí: ${missing.map(n => flagEmoji((countryInfo(n) || {}).iso2) + ' ' + esc(n)).join(', ')}</div>`;
+  }
+  h += `<div class="btn-row" style="margin-top:10px;">
+      <button class="btn btn-ghost btn-sm" onclick="showCountryMap('world')">🗺️ Mapa – svět</button>
+      <button class="btn btn-ghost btn-sm" onclick="showCountryMap('americas')">🌎 Karibik a Lat. Amerika</button>
+    </div>
+    <div class="chart-card" id="countryMapCard" hidden><div class="chart-wrap chart-wrap-map"><canvas id="chartCountryMap"></canvas></div><div class="chart-note" id="countryMapNote"></div></div>`;
+  // data pro mapu si odložíme (vykreslí se až na kliknutí)
+  window._mapData = { word, counts: names.map(n => ({ info: mine[n].info, value: mine[n].items.size })) };
+  return h;
+}
+
+let _chartCountryMap = null;
+let _worldTopo = null;
+function featureCentroid(f) {
+  let sx = 0, sy = 0, n = 0;
+  const walk = (c) => { if (typeof c[0] === 'number') { sx += c[0]; sy += c[1]; n++; } else c.forEach(walk); };
+  if (f.geometry) walk(f.geometry.coordinates);
+  return n ? [sx / n, sy / n] : [0, 0];
+}
+async function showCountryMap(view) {
+  const card = document.getElementById('countryMapCard');
+  const note = document.getElementById('countryMapNote');
+  if (!card || !window._mapData) return;
+  card.hidden = false;
+  note.textContent = 'Načítám mapu…';
+  try {
+    await loadScriptOnce('vendor/chartjs-chart-geo.min.js');
+    if (!_worldTopo) _worldTopo = await fetch('vendor/countries-50m.json').then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+    const all = ChartGeo.topojson.feature(_worldTopo, _worldTopo.objects.countries).features
+      .filter(f => f.properties.name !== 'Antarctica');
+    const outline = view === 'americas'
+      ? all.filter(f => { const [lon, lat] = featureCentroid(f); return lon < -30 && lon > -120 && lat > -57 && lat < 33; })
+      : all;
+    const byNum = {};
+    window._mapData.counts.forEach(c => { if (c.info.num) byNum[c.info.num] = (byNum[c.info.num] || 0) + c.value; });
+    const shown = outline.filter(f => byNum[f.id]);
+    const onMap = new Set(shown.map(f => f.id));
+    const off = window._mapData.counts.filter(c => !c.info.num || !all.some(f => f.id === c.info.num));
+    if (_chartCountryMap) { _chartCountryMap.destroy(); _chartCountryMap = null; }
+    const textColor = cssVarVal('--ink-soft');
+    _chartCountryMap = new Chart(document.getElementById('chartCountryMap'), {
+      type: 'choropleth',
+      data: {
+        labels: shown.map(f => f.properties.name),
+        datasets: [{
+          label: 'Ochutnáno',
+          outline,
+          showOutline: true,
+          outlineBorderColor: cssVarVal('--line-strong'),
+          outlineBackgroundColor: cssVarVal('--surface-2'),
+          borderColor: cssVarVal('--accent-strong'),
+          data: shown.map(f => ({ feature: f, value: byNum[f.id] })),
+        }],
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        showOutline: true, showGraticule: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const num = ctx.raw.feature.id;
+                const c = window._mapData.counts.find(x => x.info.num === num);
+                return `${c ? c.info.name : ctx.raw.feature.properties.name}: ${ctx.raw.value} ${window._mapData.word}`;
+              },
+            },
+          },
+        },
+        scales: {
+          projection: { axis: 'x', projection: 'equalEarth' },
+          color: {
+            axis: 'x', interpolate: 'oranges', quantize: 5,
+            ticks: { color: textColor },
+            legend: { position: 'bottom-left', align: 'right', length: 90, width: 10 },
+          },
+        },
+      },
+    });
+    let txt = `Čím tmavší, tím víc ${window._mapData.word} z dané země.`;
+    if (off.length) txt += ' Na mapě nejsou vidět (malé ostrovy / zámořská území): ' + off.map(c => c.info.name).join(', ') + '.';
+    if (view === 'americas') {
+      const outside = window._mapData.counts.filter(c => c.info.num && !onMap.has(c.info.num) && all.some(f => f.id === c.info.num));
+      if (outside.length) txt += ' Mimo výřez: ' + outside.map(c => c.info.name).join(', ') + '.';
+    }
+    note.textContent = txt;
+  } catch (e) {
+    console.error('showCountryMap:', e);
+    note.textContent = 'Mapu se nepodařilo načíst (jsi online?).';
+  }
+}
+
+/* =====================================================================
+   5) ÚROVNĚ A ODZNAKY – počítané z existujících dat, nic se neukládá.
+   Rumy i doutníky dohromady.
+   ===================================================================== */
+const LEVELS = [[0, 'Nováček'], [10, 'Ochutnávač'], [25, 'Znalec'], [50, 'Degustátor'], [100, 'Mistr'], [200, 'Legenda']];
+function memberLevel(n) {
+  let i = 0;
+  while (i + 1 < LEVELS.length && n >= LEVELS[i + 1][0]) i++;
+  const next = LEVELS[i + 1] || null;
+  const from = LEVELS[i][0];
+  return {
+    idx: i + 1, name: LEVELS[i][1], n,
+    next: next ? next[1] : null, nextAt: next ? next[0] : null,
+    progress: next ? Math.round((n - from) / (next[0] - from) * 100) : 100,
+  };
+}
+
+let _badgeCtx = null;
+function badgeContext() {
+  const key = poolFingerprint(state.ratings) + '/' + poolFingerprint(state.cigarRatings) + '/' + (state.ucasti || []).length + '/' + (state.cigarLog || []).length + '/' + state.rums.length;
+  if (_badgeCtx && _badgeCtx.key === key) return _badgeCtx;
+  const all = [...state.ratings, ...state.cigarRatings];
+  const names = [...new Set(all.map(r => r.clen).filter(Boolean))];
+  // průměr člena (rumy i doutníky mají stupnici 0–100)
+  const meanBy = {};
+  names.forEach(n => { const v = all.filter(r => r.clen === n).map(r => Number(r.celkem) || 0); meanBy[n] = { n: v.length, mean: avgOf(v) }; });
+  // odchylka od průměru ostatních u stejné položky
+  const devBy = {};
+  [state.ratings, state.cigarRatings].forEach(pool => {
+    const byItem = {};
+    pool.forEach(r => { (byItem[r.rumId] = byItem[r.rumId] || []).push(r); });
+    Object.values(byItem).forEach(list => {
+      if (list.length < 3) return;
+      list.forEach(r => {
+        const others = list.filter(x => x !== r).map(x => Number(x.celkem) || 0);
+        (devBy[r.clen] = devBy[r.clen] || []).push(Math.abs((Number(r.celkem) || 0) - avgOf(others)));
+      });
+    });
+  });
+  const eligMean = names.filter(n => meanBy[n].n >= 20);
+  const eligDev = names.filter(n => (devBy[n] || []).length >= 15);
+  const pick = (list, fn, dir) => list.length >= 3 ? list.slice().sort((a, b) => dir * (fn(a) - fn(b)))[0] : null;
+  const totalUcast = (state.ucasti || []).length;
+  _badgeCtx = {
+    key,
+    strict: pick(eligMean, n => meanBy[n].mean, 1),
+    kind: pick(eligMean, n => meanBy[n].mean, -1),
+    sharp: pick(eligDev, n => avgOf(devBy[n]), 1),
+    rebel: pick(eligDev, n => avgOf(devBy[n]), -1),
+    totalUcast,
+  };
+  return _badgeCtx;
+}
+
+function computeBadges(name) {
+  const ctx = badgeContext();
+  const rum = state.ratings.filter(r => r.clen === name);
+  const cig = state.cigarRatings.filter(r => r.clen === name);
+  const all = [...rum, ...cig];
+  const countries = countriesFromRatings(all);
+  const nCountries = Object.keys(countries).length;
+  const carib = Object.values(countries).filter(c => CARIBBEAN_ISO.has(c.info.iso2)).length;
+  const kuba = countries['Kuba'] ? countries['Kuba'].n : 0;
+  const ucast = (state.ucasti || []).filter(u => (u.ucastnici || []).includes(name)).length;
+  const smoked = (state.cigarLog || []).filter(l => l.clen === name).length;
+  const tagged = all.filter(r => Array.isArray(r.chute) && r.chute.length).length;
+  const gold = all.some(r => (Number(r.celkem) || 0) >= 95);
+  const prog = (v, goal) => `${Math.min(v, goal)}/${goal}`;
+  return [
+    { ico: '🥃', nazev: 'První doušek', popis: 'Ohodnotil/a první rum', ok: rum.length >= 1 },
+    { ico: '🚬', nazev: 'První potah', popis: 'Ohodnotil/a první doutník', ok: cig.length >= 1 },
+    { ico: '⚖️', nazev: 'Všestranný', popis: 'Aspoň 20 rumů i 20 doutníků', ok: rum.length >= 20 && cig.length >= 20, progress: `${Math.min(rum.length, 20)}+${Math.min(cig.length, 20)}/40` },
+    { ico: '🌍', nazev: 'Cestovatel', popis: 'Položky z 10 zemí', ok: nCountries >= 10, progress: prog(nCountries, 10) },
+    { ico: '🗺️', nazev: 'Světoběžník', popis: 'Položky z 20 zemí', ok: nCountries >= 20, progress: prog(nCountries, 20) },
+    { ico: '🏝️', nazev: 'Karibik', popis: 'Položky z 5 karibských ostrovů', ok: carib >= 5, progress: prog(carib, 5) },
+    { ico: '🇨🇺', nazev: 'Havana', popis: '10 hodnocení z Kuby', ok: kuba >= 10, progress: prog(kuba, 10) },
+    { ico: '⭐', nazev: 'Zlatá známka', popis: 'Dal/a aspoň jednou 95 bodů a víc', ok: gold },
+    { ico: '👃', nazev: 'Nos', popis: '10 hodnocení s chuťovými tóny', ok: tagged >= 10, progress: prog(tagged, 10) },
+    { ico: '📅', nazev: 'Věrný', popis: 'Účast na 10 degustacích', ok: ucast >= 10, progress: prog(ucast, 10) },
+    { ico: '🏛️', nazev: 'Stálice', popis: 'Účast na 3/4 degustací (min. 8 večerů)', ok: ctx.totalUcast >= 8 && ucast / ctx.totalUcast >= 0.75, progress: ctx.totalUcast ? Math.round(ucast / ctx.totalUcast * 100) + ' %' : '' },
+    { ico: '💨', nazev: 'Kuřák', popis: '25 vykouřených doutníků z humidoru', ok: smoked >= 25, progress: prog(smoked, 25) },
+    { ico: '🔪', nazev: 'Ostrý jazyk', popis: 'Nejpřísnější hodnotitel klubu (min. 20 hodnocení)', ok: ctx.strict === name, unique: true },
+    { ico: '🍯', nazev: 'Dobrák', popis: 'Nejštědřejší hodnotitel klubu (min. 20 hodnocení)', ok: ctx.kind === name, unique: true },
+    { ico: '🎯', nazev: 'Trefa', popis: 'Nejblíž průměru ostatních (min. 15 společných)', ok: ctx.sharp === name, unique: true },
+    { ico: '🦄', nazev: 'Rebel', popis: 'Nejčastěji jinak než ostatní (min. 15 společných)', ok: ctx.rebel === name, unique: true },
+  ];
+}
+
+function badgesIconsHtml(name) {
+  return computeBadges(name).filter(b => b.ok).map(b => `<span title="${esc(b.nazev)} – ${esc(b.popis)}">${b.ico}</span>`).join('');
+}
+function memberRatingCount(name) {
+  return state.ratings.filter(r => r.clen === name).length + state.cigarRatings.filter(r => r.clen === name).length;
+}
+
+function statBadgesSectionHtml(subject, memberNames) {
+  let h = '<div class="stat-section-title">Úrovně a odznaky</div>';
+  if (subject) {
+    const lvl = memberLevel(memberRatingCount(subject));
+    const badges = computeBadges(subject);
+    const got = badges.filter(b => b.ok).length;
+    h += `<div class="card level-card">
+      <div class="level-head"><span class="level-num">${lvl.idx}</span><div><div class="rum-name">${esc(subject)} – ${esc(lvl.name)}</div>
+      <div class="muted" style="font-size:12px;">${lvl.n} hodnocení${lvl.next ? ` · do úrovně „${esc(lvl.next)}" zbývá ${lvl.nextAt - lvl.n}` : ' · nejvyšší úroveň'}</div></div></div>
+      <div class="level-bar"><div style="width:${lvl.progress}%"></div></div>
+    </div>`;
+    h += `<div class="muted" style="font-size:12px;margin:8px 0 4px;">Odznaky: <b>${got}</b> z ${badges.length}</div>`;
+    h += '<div class="badge-grid">' + badges.map(b => `
+      <div class="badge${b.ok ? '' : ' off'}" title="${esc(b.popis)}">
+        <div class="badge-ico">${b.ico}</div>
+        <div class="badge-name">${esc(b.nazev)}</div>
+        <div class="badge-desc">${esc(b.popis)}</div>
+        ${!b.ok && b.progress ? `<div class="badge-prog">${esc(b.progress)}</div>` : ''}
+      </div>`).join('') + '</div>';
+    h += '<div class="chart-note">Odznaky se počítají z rumů i doutníků dohromady. „Ostrý jazyk", „Dobrák", „Trefa" a „Rebel" má vždy jen jeden člen.</div>';
+  } else {
+    const rows = memberNames.map(n => ({ n, cnt: memberRatingCount(n) })).filter(x => x.cnt > 0).sort((a, b) => b.cnt - a.cnt);
+    if (!rows.length) return h + '<div class="empty-note">Zatím žádná data.</div>';
+    h += rows.map(x => {
+      const lvl = memberLevel(x.cnt);
+      return `<div class="stat-row"><span class="stat-row-main">${esc(x.n)} <span class="muted" style="font-size:12px;">· ${lvl.idx}. ${esc(lvl.name)}</span></span><span class="stat-row-sub badge-icons">${badgesIconsHtml(x.n) || '–'}</span></div>`;
+    }).join('');
+    h += '<div class="chart-note">Vyber člena nahoře pro detail odznaků a postupu.</div>';
+  }
+  return h;
+}
+
+/* =====================================================================
+   6) ČÁROVÉ KÓDY (EAN) – pole `ean` u položky katalogu.
+   Android/Chrome: vestavěný BarcodeDetector. iPhone a ostatní:
+   ponyfill z vendor/ (zxing-wasm), načtený až při prvním skenu.
+   ===================================================================== */
+const BARCODE_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128'];
+let _barcodeDetectorPromise = null;
+function getBarcodeDetector() {
+  if (_barcodeDetectorPromise) return _barcodeDetectorPromise;
+  _barcodeDetectorPromise = (async () => {
+    if ('BarcodeDetector' in window) {
+      try {
+        const sup = await window.BarcodeDetector.getSupportedFormats();
+        if (sup && sup.includes('ean_13')) return new window.BarcodeDetector({ formats: BARCODE_FORMATS.filter(f => sup.includes(f)) });
+      } catch (e) { /* spadne na ponyfill */ }
+    }
+    await loadScriptOnce('vendor/barcode-detector-ponyfill.js');
+    const api = window.BarcodeDetectionAPI;
+    api.setZXingModuleOverrides({
+      locateFile: (path, prefix) => path.endsWith('.wasm') ? new URL('vendor/zxing_reader.wasm', location.href).href : prefix + path,
+    });
+    return new api.BarcodeDetector({ formats: BARCODE_FORMATS });
+  })().catch(e => { _barcodeDetectorPromise = null; throw e; });
+  return _barcodeDetectorPromise;
+}
+
+let _scan = null;   // { stream, timer, resolve }
+function ensureScanDom() {
+  let ov = document.getElementById('scanOverlay');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.className = 'overlay';
+  ov.id = 'scanOverlay';
+  ov.hidden = true;
+  ov.innerHTML = `
+    <div class="sheet scan-sheet">
+      <div class="sheet-head">
+        <h2 style="font-family:var(--font-display);font-weight:600;font-size:1.4rem;margin:0;" id="scanTitle">Naskenuj čárový kód</h2>
+        <button class="sheet-close" onclick="closeScan(null)" aria-label="Zavřít">×</button>
+      </div>
+      <div id="scanBody"></div>
+    </div>`;
+  ov.addEventListener('click', e => { if (e.target === ov) closeScan(null); });
+  document.body.appendChild(ov);
+  return ov;
+}
+
+function scanCameraHtml() {
+  return `
+    <div class="scan-video-wrap"><video id="scanVideo" playsinline muted autoplay></video><div class="scan-aim"></div></div>
+    <div class="muted" id="scanStatus" style="font-size:13px;margin:8px 0;">Spouštím fotoaparát…</div>
+    <div class="btn-row">
+      <label class="btn btn-ghost btn-sm" style="flex:0 0 auto;">🖼️ Vyfotit / vybrat fotku kódu
+        <input type="file" accept="image/*" capture="environment" hidden onchange="scanFromFile(this.files[0]); this.value='';">
+      </label>
+    </div>
+    <div class="field" style="margin-top:10px;"><label>nebo opiš číslice pod kódem</label>
+      <div style="display:flex;gap:8px;">
+        <input class="input" id="scanManual" inputmode="numeric" placeholder="např. 8594…" onkeydown="if(event.key==='Enter') scanManualSubmit()">
+        <button class="btn btn-primary btn-sm" style="flex-shrink:0;" onclick="scanManualSubmit()">OK</button>
+      </div>
+    </div>`;
+}
+
+// Otevře skener, vrátí Promise s kódem (string) nebo null.
+function scanBarcode(title) {
+  const ov = ensureScanDom();
+  if (_scan) closeScan(null);
+  document.getElementById('scanTitle').textContent = title || 'Naskenuj čárový kód';
+  document.getElementById('scanBody').innerHTML = scanCameraHtml();
+  ov.hidden = false;
+  return new Promise(resolve => {
+    _scan = { stream: null, timer: null, resolve };
+    startScanCamera();
+  });
+}
+
+async function startScanCamera() {
+  const status = document.getElementById('scanStatus');
+  const video = document.getElementById('scanVideo');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (status) status.textContent = 'Živý fotoaparát tu nejde – vyfoť kód tlačítkem níž, nebo opiš číslice.';
+    if (video) video.parentElement.hidden = true;
+    return;
+  }
+  let detector;
+  try {
+    detector = await getBarcodeDetector();
+  } catch (e) {
+    console.error('BarcodeDetector:', e);
+    if (status) status.textContent = 'Čtečku kódů se nepodařilo načíst – opiš číslice ručně.';
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    if (!_scan) { stream.getTracks().forEach(t => t.stop()); return; }
+    _scan.stream = stream;
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    if (status) status.textContent = 'Namiř fotoaparát na čárový kód…';
+    const tick = async () => {
+      if (!_scan || !_scan.stream) return;
+      try {
+        if (video.readyState >= 2) {
+          const codes = await detector.detect(video);
+          if (codes && codes.length && codes[0].rawValue) { closeScan(codes[0].rawValue.trim()); return; }
+        }
+      } catch (e) { /* jednotlivý snímek nevyšel, zkusíme další */ }
+      if (_scan) _scan.timer = setTimeout(tick, 250);
+    };
+    tick();
+  } catch (e) {
+    console.warn('getUserMedia:', e);
+    if (video) video.parentElement.hidden = true;
+    if (status) status.textContent = 'K fotoaparátu není přístup – vyfoť kód tlačítkem níž, nebo opiš číslice.';
+  }
+}
+
+async function scanFromFile(file) {
+  if (!file) return;
+  const status = document.getElementById('scanStatus');
+  if (status) status.textContent = 'Hledám kód na fotce…';
+  try {
+    const detector = await getBarcodeDetector();
+    const bmp = await createImageBitmap(file);
+    const codes = await detector.detect(bmp);
+    if (codes && codes.length && codes[0].rawValue) { closeScan(codes[0].rawValue.trim()); return; }
+    if (status) status.textContent = 'Na fotce jsem kód nenašel – zkus ji udělat zblízka a ostře, nebo opiš číslice.';
+  } catch (e) {
+    console.error('scanFromFile:', e);
+    if (status) status.textContent = 'Fotku se nepodařilo přečíst – opiš číslice ručně.';
+  }
+}
+
+function scanManualSubmit() {
+  const v = (document.getElementById('scanManual')?.value || '').replace(/\s+/g, '');
+  if (!v) return;
+  closeScan(v);
+}
+
+function stopScanCamera() {
+  if (!_scan) return;
+  if (_scan.timer) clearTimeout(_scan.timer);
+  if (_scan.stream) _scan.stream.getTracks().forEach(t => t.stop());
+  _scan.stream = null;
+  _scan.timer = null;
+}
+
+function closeScan(code) {
+  const ov = document.getElementById('scanOverlay');
+  const s = _scan;
+  stopScanCamera();
+  _scan = null;
+  if (ov) ov.hidden = true;
+  if (s && s.resolve) s.resolve(code || null);
+}
+
+// Katalog: 📷 → najít položku podle kódu.
+async function scanBarcodeToCatalog() {
+  const code = await scanBarcode('Najít podle čárového kódu');
+  if (code) handleScannedCode(code);
+}
+
+function handleScannedCode(code) {
+  const hit = state.rums.find(r => (r.ean || '') === code);
+  if (hit) {
+    const t = hit.typ || 'rum';
+    if (t !== ui.typ) setTyp(t);
+    openRumDetail(hit.id);
+    toast('Nalezeno: ' + hit.nazev + (hit.znacka ? ' – ' + hit.znacka : ''), 'ok');
+    return;
+  }
+  if (!hasPerm(PERM_SPRAVCI)) { toast(`Kód ${code} zatím v katalogu není – řekni správci.`); return; }
+  ui.scanCode = code;
+  const ov = ensureScanDom();
+  document.getElementById('scanTitle').textContent = 'Kód zatím v katalogu není';
+  const noun = ui.typ === 'doutnik' ? 'doutník' : 'rum';
+  document.getElementById('scanBody').innerHTML = `
+    <div class="muted" style="font-size:13px;">Kód <b style="font-family:var(--font-mono);">${esc(code)}</b> nepatří k žádné položce.</div>
+    <div class="btn-row" style="margin-top:12px;">
+      <button class="btn btn-primary btn-sm" onclick="scanNewItemWithCode()">+ Nový ${noun} s tímto kódem</button>
+    </div>
+    <div class="field" style="margin-top:14px;"><label>nebo přiřaď kód k ${ui.typ === 'doutnik' ? 'doutníku' : 'rumu'} z katalogu</label>
+      <input class="input" id="scanAssignSearch" placeholder="Hledat…" oninput="renderScanAssignList()">
+      <div class="picker-list" id="scanAssignList"></div>
+    </div>`;
+  ov.hidden = false;
+  renderScanAssignList();
+}
+
+function renderScanAssignList() {
+  const el = document.getElementById('scanAssignList');
+  if (!el) return;
+  const q = (document.getElementById('scanAssignSearch')?.value || '').trim().toLowerCase();
+  let rows = itemsOfTyp(ui.typ).filter(r => !r.ean);
+  if (q) rows = rows.filter(r => (r.nazev || '').toLowerCase().includes(q) || (r.znacka || '').toLowerCase().includes(q));
+  rows = rows.sort((a, b) => (b._seq || 0) - (a._seq || 0)).slice(0, 30);
+  el.innerHTML = rows.map(r => `<div class="picker-item" onclick="assignScanCode('${r.id}')">${itemLabel(r)}<div class="sub">${esc(r.puvod || '')}</div></div>`).join('')
+    || '<div class="picker-item muted">Nic nenalezeno (položky, které už kód mají, se nezobrazují)</div>';
+}
+
+async function assignScanCode(rumId) {
+  try {
+    if (!hasPerm(PERM_SPRAVCI) || !ui.scanCode) return;
+    const rum = state.rums.find(r => r.id === rumId);
+    if (!rum) return;
+    const code = ui.scanCode;
+    await db.collection('rums').doc(rumId).update({ ean: code });
+    rum.ean = code;
+    ui.scanCode = null;
+    closeScan(null);
+    toast('Kód přiřazen', 'ok');
+    logChange('Přiřazen čárový kód', `${rum.nazev}${rum.znacka ? ' – ' + rum.znacka : ''} (${code})`);
+    openRumDetail(rumId);
+  } catch (e) {
+    console.error('assignScanCode:', e);
+    toast('Uložení se nezdařilo, zkus to znovu.');
+  }
+}
+
+function scanNewItemWithCode() {
+  ui.pendingEan = ui.scanCode;
+  ui.scanCode = null;
+  closeScan(null);
+  goTab('rumy');
+  ui.showNewRumRumy = true;
+  renderNewRumSection();
+  const sec = document.getElementById('newRumSection');
+  if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+// Tlačítko 📷 u pole EAN ve formuláři – naskenuje a vyplní.
+async function scanIntoInput(inputId) {
+  const code = await scanBarcode('Naskenuj kód z lahve / krabičky');
+  if (!code) return;
+  const el = document.getElementById(inputId);
+  if (el) el.value = code;
+}
+function eanFieldHtml(id, value) {
+  return `<div class="field"><label>Čárový kód (EAN) <span class="muted" style="font-weight:400;">– nepovinné</span></label>
+    <div style="display:flex;gap:8px;">
+      <input class="input" id="${id}" inputmode="numeric" value="${esc(value || '')}" placeholder="naskenuj nebo opiš">
+      <button type="button" class="btn btn-ghost btn-sm" style="flex-shrink:0;" onclick="scanIntoInput('${id}')" aria-label="Naskenovat kód">📷</button>
+    </div></div>`;
+}
+function readEan(id) {
+  const el = document.getElementById(id);
+  return el ? el.value.replace(/\s+/g, '') : '';
+}
+// Kontrola, že kód nepatří jiné položce.
+function eanConflict(code, exceptId) {
+  if (!code) return null;
+  return state.rums.find(r => r.id !== exceptId && (r.ean || '') === code) || null;
 }
 
 /* ---------------- INFO tab ---------------- */
@@ -4211,6 +5439,7 @@ function renderKlub() {
         <div>
           <div class="rum-name">${esc(m.jmeno)}</div>
           <div class="member-stats">${rs.length} hodnocení · průměr ${avg}</div>
+          <div class="member-stats">${(() => { const l = memberLevel(memberRatingCount(m.jmeno)); return `${l.idx}. úroveň · ${esc(l.name)}`; })()} <span class="badge-icons">${badgesIconsHtml(m.jmeno)}</span></div>
         </div>
       </div>
     `;
@@ -4405,7 +5634,11 @@ async function exportToExcel() {
   if (typeof XLSX === 'undefined') { toast('Export se nepodařilo načíst, zkus obnovit stránku'); return; }
   const wb = XLSX.utils.book_new();
   const addSheet = (name, rows) => {
-    const clean = rows.map(r => { const { id, ...rest } = r; return { id, ...rest }; });
+    const clean = rows.map(r => {
+      const { id, ...rest } = r;
+      Object.keys(rest).forEach(k => { if (Array.isArray(rest[k])) rest[k] = rest[k].join(', '); });
+      return { id, ...rest };
+    });
     const ws = XLSX.utils.json_to_sheet(clean);
     XLSX.utils.book_append_sheet(wb, ws, name);
   };

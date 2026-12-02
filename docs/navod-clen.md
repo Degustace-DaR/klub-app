@@ -24,12 +24,23 @@ Vpravo nahoře je vidět, kdo je přihlášený.
 2. Nahoře uvidíš, co ještě nemáš ohodnocené – ťukni na položku
    (nebo si vzorek najdi ve vyhledávání)
 3. Posuvníky 1–20 u každého kritéria → **Uložit hodnocení**
-4. Můžeš hodnotit jen **za sebe**. Svoje hodnocení jde kdykoli přepsat
+4. Nepovinně ťukni **chuťové tóny**, které cítíš (karamel, dub, pepř…).
+   Z nich appka skládá chuťový profil lahve i tvůj.
+5. Můžeš hodnotit jen **za sebe**. Svoje hodnocení jde kdykoli přepsat
    (v „Hodnoceno" ťukneš na položku).
+
+### Odhad „🔮 shoda pro tebe"
+Od 5 vlastních hodnocení ti appka u neohodnocených položek (v detailu,
+v Hodnotit a na Wishlistu) odhadne, kolik bys dal bodů. Počítá to
+z hodnocení členů s podobným vkusem. **Shoda %** = kolik procent toho,
+co jsi hodnotil, by tahle položka překonala. V Hodnotit si můžeš
+neohodnocené seřadit „podle odhadu".
 
 ### Prohlížet katalog
 Spodní lišta → **Katalog**. Ťuk na položku = detail: údaje, průměrné skóre,
-kdo jak hodnotil. Řadit / hledat jde nahoře.
+kdo jak hodnotil, chuťový profil. Řadit / hledat jde nahoře.
+Tlačítkem **📷** vedle hledání naskenuješ čárový kód lahve a appka ji
+rovnou otevře (pokud ji už má v katalogu).
 V detailu je i **📤 Sdílet** – vyrobí obrázek karty (název, skóre, kritéria).
 V Chrome vyskočí systémové sdílení; jinak se obrázek stáhne a sdílíš ho z galerie.
 
@@ -46,7 +57,12 @@ Když správce vytvoří kolo domlouvání, otevřeš ho a u každého data
 
 ### Statistika
 Žebříčky rumů, „Nej rum roku", shoda vkusu mezi členy, přehled podle původu.
-Nahoře můžeš filtrovat podle člena a země.
+Nahoře můžeš filtrovat podle člena a země. Novinky:
+- **Úrovně a odznaky** – vyber se nahoře a uvidíš, co máš a co ti chybí.
+- **Chuťový profil** – paprskový graf tvých tónů proti klubu a u jakých tónů dáváš nejvíc bodů.
+- **Degustační večery** – vítěz, shoda hodnotitelů a nejrozporuplnější vzorek každého večera.
+- **Rozložení známek** – jak kdo používá bodovou stupnici.
+- **Pas zemí** s vlajkami a mapou (svět / Karibik a Latinská Amerika).
 
 ### Účet klubu
 Zůstatek a seznam transakcí – **jen si prohlížíš**.

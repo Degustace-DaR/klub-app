@@ -25,6 +25,7 @@ Oprávnění kontroluje `hasPerm(names) = isAdmin || (currentUser && names.inclu
   - `style.css`: vzhled (světlý a tmavý režim), sdílený.
   - `seed-data.js`: výchozí data, načítá ho jen `index-test.html`.
   - `chart.min.js`: lokální Chart.js 4.4.1. Z CDN se tahají Firebase, SheetJS (Excel) a SortableJS (řazení wishlistu).
+  - `vendor/`: přibalené knihovny načítané až při potřebě (`loadScriptOnce`): mapa (`chartjs-chart-geo` + `countries-50m.json`) a čtečka čárových kódů pro prohlížeče bez vestavěného `BarcodeDetector`, tj. iPhone (`barcode-detector` ponyfill + `zxing_reader.wasm`). Verze a licence jsou ve `vendor/README.md`.
   - `sw.js`, `manifest.json`, ikony: PWA.
   - `scripts/backup.mjs` a `.github/workflows/backup.yml`: noční záloha. `backups/` je její výstup.
 - **Data**: Firebase Firestore přes **compat SDK v12.18.0** (`firebase.firestore()`, API ve stylu v8, ne modulární). Kolekce:
@@ -38,6 +39,8 @@ Oprávnění kontroluje `hasPerm(names) = isAdmin || (currentUser && names.inclu
   - `ucast`, `members`, `activity_log` (zapisuje `logChange()`).
   - `meta`: seed příznaky a `last_db_export`.
   - Kritéria hodnocení: `RUM_CRIT` (5 × max 20) a `CIGAR_CRIT` (7 kritérií).
+  - Nepovinná pole (12/2026): `chute` u hodnocení (pole textů z `CHUTE_SLOVNIK`, zvlášť rum a doutník; skupiny = osy paprskového grafu) a `ean` u položky v `rums` (čárový kód, unikátní napříč katalogem).
+- **Odvozené funkce bez ukládání** (sekce „NOVÉ FUNKCE" v `app.js`): odhad „shoda pro tebe" (`predictForItem` / `predictForWish`, kolaborativní filtrování přes Pearsonovu korelaci, od `PRED_MIN_OWN` = 5 vlastních hodnocení), degustační večery (`tastingSessions`, Kendallovo W), úrovně a odznaky (`computeBadges`), pas zemí a mapa. Zápis zemí se pro tyto funkce sjednocuje tabulkou `COUNTRY_TABLE` (aliasy, ISO kódy); data v DB se nemění. Nová země bez záznamu v tabulce se zobrazí bez vlajky a mimo mapu – doplň ji do tabulky.
 - **Fotky**: Firebase Storage, cesty `rum-photos/<id>-<ts>.jpg`, `cigar-photos/…` a `wish-photos/…`. URL se ukládá do pole `foto` v `rums`, `cigars` nebo `wishlist`. Pipeline: `cropPhoto()` otevře **ruční ořezové UI** (`runCropUI`), do kterého `detectContentBbox` (heuristika barevného kontrastu, blur 2px) předvyplní výřez. Pak zmenšení na **max 800 px** na delší straně a JPEG **q = 0,74**. Bez Storage appka hlásí „Fotky nejsou zapnuté…“ a funguje dál.
 - **Přihlášení (PIN)**: `signInAnonymously()` slouží jen k tomu, aby Firestore pravidla (`request.auth != null`) pustila appku dál. Identita je čistě aplikační: v HTML jsou **jen hashe** `SHA-256(PIN + PIN_SALT)`. Nový hash se vyrobí v konzoli příkazem `await pinHash("…")` a vloží do **obou** HTML. Po přihlášení se role uloží do `localStorage.rumklub_session` a platí, dokud uživatel appku nezamkne (`lockApp()`). Po 3 špatných pokusech následuje zámek na 15 minut (jen v daném prohlížeči).
 - **App Check**: ostrá appka aktivuje reCAPTCHA Enterprise (`APP_CHECK_KEY`). Ve Firebase je zatím jen v monitorovacím režimu.
@@ -80,7 +83,9 @@ Oprávnění kontroluje `hasPerm(names) = isAdmin || (currentUser && names.inclu
 
 **Rozdělané**: vynucení App Check a zpřísnění Firestore a Storage pravidel. App Check zatím běží jen v monitorovacím režimu (podle `docs/navod-admin.md`).
 
-**Jen nápad / neověřeno**: automatické testy. Připomínka zálohy: `meta/last_db_export` se zapisuje, ale appka ji nikde nečte, takže upozornění na zálohu v UI teď není.
+**Hotovo 12/2026**: chuťové značky s paprskovým grafem, odhad „shoda pro tebe", statistika degustačních večerů a rozložení známek, úrovně a odznaky, pas zemí s mapou, čárové kódy (skener v Katalogu, pole EAN).
+
+**Jen nápad / neověřeno**: automatické testy (výpočty nových funkcí byly ověřeny jednorázově v Node nad zálohou, UI v Playwright s atrapou Firebase; skripty nejsou v repu). Připomínka zálohy: `meta/last_db_export` se zapisuje, ale appka ji nikde nečte, takže upozornění na zálohu v UI teď není.
 
 ## 6. Známé chyby a slabá místa
 

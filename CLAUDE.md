@@ -62,6 +62,7 @@ Oprávnění kontroluje `hasPerm(names) = isAdmin || (currentUser && names.inclu
 ## 4. Důležitá rozhodnutí a proč
 
 - **PIN místo plného Firebase Auth**: jednoduché UX pro malý klub, žádné účty a hesla. Cena: slabé zabezpečení (kap. 6).
+- **Zabezpečení je vědomě odložené** (rozhodnutí uživatele 2. 12. 2026): appka je bodovací web pro ~7 kamarádů a rizika z kap. 6 jsou akceptovaná. Neřeš je a nenavrhuj, dokud o to uživatel sám nepožádá. Platí jen pravidlo nepřidávat do repa nové tajné údaje.
 - **Hashe PINů místo čitelných PINů** ve zdroji. Chrání proti náhodnému přečtení, ne proti cílenému útoku (kap. 6).
 - **Jedna kolekce `rums` pro rumy i doutníky** (`typ`): doutníky přibyly později a převzaly katalog, hodnocení i wishlist. Humidor (`cigars`) je samostatná evidence zásoby.
 - **Oddělené účty** `ledger` a `ledger_doutniky`: dvě samostatné kasy.

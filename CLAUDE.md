@@ -84,7 +84,7 @@ Oprávnění kontroluje `hasPerm(names) = isAdmin || (currentUser && names.inclu
 ## 6. Známé chyby a slabá místa
 
 Bezpečnost (podle závažnosti):
-1. **`docs/navod-admin.md` obsahuje super-admin PIN v čitelné podobě** ve veřejném repu a tím i v historii gitu. PIN je nutné změnit a z návodu odstranit.
+1. **Všechny aktuální PINy jsou čitelně v historii gitu** (staré verze `index*.html` z 2.–8. 9. 2026 s konstantami `APP_PIN`, `GUEST_PIN`, `MEMBER_PINS`; super-admin PIN byl i v `docs/navod-admin.md` do 2. 12. 2026). Ověřeno 2. 12. 2026: všech 8 platných PINů odpovídá uniklým hodnotám. **Dokud se PINy nezmění, hashe nic nechrání.** Z aktuálních souborů je PIN odstraněný, historie zůstává.
 2. **Zálohy jsou veřejné**: `backups/db/*.json` (účet, hodnocení, jména, log) a `backups/photos/` leží ve veřejném repu a servíruje je i GitHub Pages. Každé zpřísnění pravidel databáze je bez toho zbytečné.
 3. **Roli jde podvrhnout bez PINu**: appka věří `localStorage.rumklub_session`. Stačí tam zapsat `{"role":"admin"}`. Stejně funguje starý klíč `rumklub_pin_ok = '1'`.
 4. **Hashe PINů se prolomí hrubou silou za zlomek sekundy** (krátké číselné PINy, veřejná sůl). Lockout je jen v localStorage.

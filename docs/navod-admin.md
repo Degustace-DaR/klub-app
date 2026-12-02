@@ -1,6 +1,6 @@
 # Návod – super admin
 
-Přihlášení PINem `20262026` (kód je v `index.html`, klidně si ho změň – viz níže).
+Přihlášení samostatným super-admin PINem (v repu je jen jeho hash – PIN si drž v heslovém manažeru, změna viz níže).
 Super admin **nemá jméno** – v „Přehledu změn" je vedený jako „Admin", proto na
 běžnou práci používej radši svůj osobní účet (Broněk / Libor).
 
